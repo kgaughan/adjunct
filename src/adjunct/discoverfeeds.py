@@ -18,13 +18,20 @@ _GUESSES = {
 }
 
 
+def _is_feed(link: dict[str, str]) -> bool:
+    return (
+        "href" in link
+        and link.get("type", "").lower() in _ORDER
+        and any(rel in ("alternate", "feed") for rel in link.get("rel", "").lower().split())
+    )
+
+
 class _FeedExtractor(discovery.Extractor):
     """Extract any links or anchors that look like they might refer to feeds."""
 
     def __init__(self, base: str) -> None:
         super().__init__(base)
         self.anchor: dict[str, str] | None = None
-        self.added: set[str] = set()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() == "a" and self.anchor is None:
@@ -65,16 +72,8 @@ class _FeedExtractor(discovery.Extractor):
         )
 
     def _append(self, attrs: dict[str, str]) -> None:
-        if (
-            attrs["rel"] in ("alternate", "feed")
-            and "type" in attrs
-            and attrs["type"].lower() in _ACCEPTABLE
-            and "href" in attrs
-            and attrs["href"] not in self.added
-        ):
-            del attrs["rel"]
+        if _is_feed(attrs):
             super()._append(attrs)
-            self.added.add(attrs["href"])
 
 
 def discover_feeds(url: str) -> list[dict[str, str]]:
@@ -89,4 +88,13 @@ def discover_feeds(url: str) -> list[dict[str, str]]:
 
     """
     links, _ = discovery.fetch_meta(url, _FeedExtractor)
-    return sorted(links, key=(lambda feed: _ORDER[feed["type"]]))
+    # HTTP Link headers bypass _FeedExtractor.
+    candidates = (link for link in links if _is_feed(link))
+    # Prefer the highest-priority link and fill in missing attributes from duplicates.
+    feeds: dict[str, dict[str, str]] = {}
+    for link in sorted(candidates, key=lambda link: _ORDER[link["type"].lower()]):
+        feed = feeds.setdefault(link["href"], {"type": link["type"].lower()})
+        for name, value in link.items():
+            if name != "rel":
+                feed.setdefault(name, value)
+    return list(feeds.values())
